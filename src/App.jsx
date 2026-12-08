@@ -38,6 +38,8 @@ import {
   Plus,
   Check,
   Palette,
+  Type,
+  WrapText,
 } from 'lucide-react';
 
 // ============================================================================
@@ -234,6 +236,218 @@ function splitUmlLines(text) {
 function flattenUmlLabel(text) {
   if (!text) return '';
   return String(text).replace(UML_LINE_BREAK_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+const DIAGRAM_FONTS = {
+  auto: {
+    id: 'auto',
+    label: 'Auto (Diagram / Sans)',
+    isMono: false,
+    stack: null,
+  },
+  sans: {
+    id: 'sans',
+    label: 'Clean Sans',
+    isMono: false,
+    stack:
+      "'Plus Jakarta Sans', 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+  },
+  humanist: {
+    id: 'humanist',
+    label: 'Humanist Sans',
+    isMono: false,
+    stack:
+      "'Avenir Next', 'Segoe UI', 'Trebuchet MS', system-ui, -apple-system, sans-serif",
+  },
+  serif: {
+    id: 'serif',
+    label: 'Editorial Serif',
+    isMono: false,
+    stack:
+      "Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif",
+  },
+  mono: {
+    id: 'mono',
+    label: 'Technical Mono',
+    isMono: true,
+    stack: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  },
+};
+
+function isMonospaceFontName(fontName) {
+  if (!fontName) return false;
+  return /\b(mono|courier|consolas|menlo|monaco|fira\s*code|jetbrains|inconsolata|roboto\s*mono|source\s*code)\b/i.test(
+    fontName
+  );
+}
+
+function estimateCharWidth(ch, fontSize = 11.2, isMono = false) {
+  if (isMono) return fontSize * 0.61;
+  if ("iljtI1|.,:;'!` ".includes(ch)) return fontSize * 0.34;
+  if ('fr()[]{}/*-"'.includes(ch)) return fontSize * 0.44;
+  if ('mwMWGOQ@#%&_'.includes(ch)) return fontSize * 0.8;
+  if (ch >= 'A' && ch <= 'Z') return fontSize * 0.64;
+  return fontSize * 0.54;
+}
+
+function estimateTextWidth(text, fontSize = 11.2, isMono = false) {
+  if (!text) return 0;
+  let w = 0;
+  for (let i = 0; i < text.length; i++) {
+    w += estimateCharWidth(text[i], fontSize, isMono);
+  }
+  return w;
+}
+
+function splitLongTokenToSegments(token, maxWidthPx, fontSize, isMono) {
+  if (estimateTextWidth(token, fontSize, isMono) <= maxWidthPx) return [token];
+  const parts = [];
+  let buf = '';
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i];
+    buf += ch;
+    if ('/,._(&+-:='.includes(ch) && buf.length >= 2) {
+      parts.push(buf);
+      buf = '';
+    }
+  }
+  if (buf) parts.push(buf);
+
+  const lines = [];
+  let current = '';
+  const pushHardSplit = (seg) => {
+    let chunk = '';
+    for (let i = 0; i < seg.length; i++) {
+      const next = chunk + seg[i];
+      if (chunk && estimateTextWidth(next, fontSize, isMono) > maxWidthPx) {
+        lines.push(chunk);
+        chunk = seg[i];
+      } else {
+        chunk = next;
+      }
+    }
+    if (chunk) current = chunk;
+  };
+
+  for (const part of parts) {
+    const candidate = current + part;
+    if (!current || estimateTextWidth(candidate, fontSize, isMono) <= maxWidthPx) {
+      if (estimateTextWidth(candidate, fontSize, isMono) > maxWidthPx) {
+        pushHardSplit(part);
+      } else {
+        current = candidate;
+      }
+    } else {
+      lines.push(current);
+      current = '';
+      if (estimateTextWidth(part, fontSize, isMono) > maxWidthPx) {
+        pushHardSplit(part);
+      } else {
+        current = part;
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [token];
+}
+
+function wrapSingleLineToWidth(line, maxWidthPx, fontSize = 11.2, isMono = false) {
+  if (!line) return [''];
+  if (estimateTextWidth(line, fontSize, isMono) <= maxWidthPx) return [line];
+
+  const rawWords = line.split(/\s+/).filter(Boolean);
+  if (rawWords.length === 0) return [''];
+  const words = [];
+  for (let i = 0; i < rawWords.length; i++) {
+    if ((rawWords[i] === '▾' || rawWords[i] === '▸') && i + 1 < rawWords.length) {
+      words.push(`${rawWords[i]} ${rawWords[i + 1]}`);
+      i += 1;
+    } else {
+      words.push(rawWords[i]);
+    }
+  }
+
+  const out = [];
+  let current = '';
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (!current) {
+      if (estimateTextWidth(word, fontSize, isMono) <= maxWidthPx) {
+        current = word;
+      } else {
+        const segs = splitLongTokenToSegments(word, maxWidthPx, fontSize, isMono);
+        for (let s = 0; s < segs.length - 1; s++) out.push(segs[s]);
+        current = segs[segs.length - 1];
+      }
+      continue;
+    }
+
+    const candidate = `${current} ${word}`;
+    if (estimateTextWidth(candidate, fontSize, isMono) <= maxWidthPx) {
+      current = candidate;
+    } else {
+      out.push(current);
+      if (estimateTextWidth(word, fontSize, isMono) <= maxWidthPx) {
+        current = word;
+      } else {
+        const segs = splitLongTokenToSegments(word, maxWidthPx, fontSize, isMono);
+        for (let s = 0; s < segs.length - 1; s++) out.push(segs[s]);
+        current = segs[segs.length - 1];
+      }
+    }
+  }
+  if (current) out.push(current);
+  return out.length > 0 ? out : [line];
+}
+
+function clipLineToWidth(line, maxWidthPx, fontSize = 11.2, isMono = false) {
+  if (!line || estimateTextWidth(line, fontSize, isMono) <= maxWidthPx) {
+    return { text: line, clipped: false };
+  }
+  const ellipsisW = estimateTextWidth('…', fontSize, isMono);
+  const budget = Math.max(20, maxWidthPx - ellipsisW);
+  let w = 0;
+  let cut = 0;
+  for (let i = 0; i < line.length; i++) {
+    const cw = estimateCharWidth(line[i], fontSize, isMono);
+    if (w + cw > budget) break;
+    w += cw;
+    cut = i + 1;
+  }
+  return {
+    text: `${line.slice(0, Math.max(1, cut)).trimEnd()}…`,
+    clipped: true,
+  };
+}
+
+function resolveDisplayLines({
+  text,
+  prefix = '',
+  maxWidthPx = 160,
+  fontSize = 11.2,
+  isMono = false,
+  wrap = true,
+}) {
+  const explicitLines = splitUmlLines(text);
+  const baseLines = explicitLines.length > 0 ? explicitLines : [''];
+  const rawLines = baseLines.map((ln, idx) => (idx === 0 ? `${prefix}${ln}` : ln));
+
+  if (wrap) {
+    const wrapped = [];
+    for (const ln of rawLines) {
+      wrapped.push(...wrapSingleLineToWidth(ln, maxWidthPx, fontSize, isMono));
+    }
+    return { lines: wrapped.length > 0 ? wrapped : [''], isClipped: false };
+  }
+
+  let isClipped = false;
+  const clippedLines = rawLines.map((ln) => {
+    const res = clipLineToWidth(ln, maxWidthPx, fontSize, isMono);
+    if (res.clipped) isClipped = true;
+    return res.text;
+  });
+  return { lines: clippedLines, isClipped };
 }
 
 /**
@@ -571,6 +785,7 @@ function parsePlantUML(sourceText) {
   const boxesMap = new Map();
   const warnings = [];
   let title = '';
+  let diagramFont = null;
   const autoNumberState = { enabled: false, counter: 1, step: 1, format: null };
   let currentBox = null;
 
@@ -610,6 +825,7 @@ function parsePlantUML(sourceText) {
   };
 
   let inMultiLineComment = false;
+  let inSkinparamBlock = false;
   let pendingNote = null;
   let pendingMeta = createEmptyPendingMeta();
   let itemCounter = 0;
@@ -624,6 +840,17 @@ function parsePlantUML(sourceText) {
     }
     if (raw.startsWith("/'")) {
       if (!raw.includes("'/")) inMultiLineComment = true;
+      continue;
+    }
+
+    if (inSkinparamBlock) {
+      const blockFontMatch = raw.match(
+        /^(?:defaultFontName|sequenceMessageFontName|participantFontName)\s+(.+)$/i
+      );
+      if (blockFontMatch) {
+        diagramFont = unquote(blockFontMatch[1].replace(/\}$/, '').trim()) || diagramFont;
+      }
+      if (raw.includes('}')) inSkinparamBlock = false;
       continue;
     }
 
@@ -646,7 +873,20 @@ function parsePlantUML(sourceText) {
     }
 
     if (/^@startuml/i.test(raw) || /^@enduml/i.test(raw)) continue;
-    if (/^(skinparam|hide|show|scale|newpage)\b/i.test(raw)) continue;
+
+    if (/^skinparam\b/i.test(raw)) {
+      const fontMatch = raw.match(
+        /^skinparam\s+(?:defaultFontName|sequenceMessageFontName|participantFontName)\s+(.+)$/i
+      );
+      if (fontMatch) {
+        diagramFont = unquote(fontMatch[1].trim()) || diagramFont;
+      }
+      if (raw.includes('{') && !raw.includes('}')) {
+        inSkinparamBlock = true;
+      }
+      continue;
+    }
+    if (/^(hide|show|scale|newpage)\b/i.test(raw)) continue;
 
     // Box swimlane start: box "Group Name" #Color | box Group Name #Color
     if (/^box\b/i.test(raw)) {
@@ -897,6 +1137,7 @@ function parsePlantUML(sourceText) {
   return finalizeUnifiedAST({
     dialect: 'plantuml',
     title,
+    diagramFont,
     boxes,
     boxesMap,
     participantsMap,
@@ -1015,6 +1256,7 @@ function parseMermaid(sourceText) {
   const boxesMap = new Map();
   const warnings = [];
   let title = '';
+  let diagramFont = null;
   const autoNumberState = { enabled: false, counter: 1, step: 1, format: null };
   let currentBox = null;
 
@@ -1061,19 +1303,67 @@ function parseMermaid(sourceText) {
 
   let pendingMeta = createEmptyPendingMeta();
   let itemCounter = 0;
+  let inInitDirective = false;
+  let initBuffer = '';
+  let inYamlFrontmatter = false;
+  let seenContentLine = false;
+
+  const extractMermaidFont = (directiveText) => {
+    const m = directiveText.match(/(?:['"])?fontFamily(?:['"])?\s*:\s*['"]([^'"]+)['"]/i);
+    if (m && m[1]?.trim()) {
+      diagramFont = m[1].trim();
+    }
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
     const raw = lines[i].trim();
 
+    if (inInitDirective) {
+      initBuffer += ` ${raw}`;
+      if (raw.includes('}%%')) {
+        extractMermaidFont(initBuffer);
+        inInitDirective = false;
+        initBuffer = '';
+      }
+      continue;
+    }
+
+    if (inYamlFrontmatter) {
+      const yamlFontMatch = raw.match(/^fontFamily\s*:\s*['"]?([^'"]+)['"]?$/i);
+      if (yamlFontMatch && yamlFontMatch[1]?.trim()) {
+        diagramFont = yamlFontMatch[1].trim();
+      }
+      if (/^---\s*$/.test(raw)) {
+        inYamlFrontmatter = false;
+      }
+      continue;
+    }
+
     if (!raw) continue;
 
-    // Mermaid comments %% and structured metadata tags
+    if (!seenContentLine && /^---\s*$/.test(raw)) {
+      inYamlFrontmatter = true;
+      continue;
+    }
+
+    // Mermaid %%{init: ... }%% directives & %% review metadata tags
+    if (raw.startsWith('%%{')) {
+      if (raw.includes('}%%')) {
+        extractMermaidFont(raw);
+      } else {
+        inInitDirective = true;
+        initBuffer = raw;
+      }
+      continue;
+    }
+
     if (raw.startsWith('%%')) {
       parseMetadataDirective(raw.slice(2), lineNum, pendingMeta);
       continue;
     }
 
+    seenContentLine = true;
     if (/^sequenceDiagram\b/i.test(raw)) continue;
 
     // Title
@@ -1333,6 +1623,7 @@ function parseMermaid(sourceText) {
   return finalizeUnifiedAST({
     dialect: 'mermaid',
     title,
+    diagramFont,
     boxes,
     boxesMap,
     participantsMap,
@@ -1348,6 +1639,7 @@ function parseMermaid(sourceText) {
 function finalizeUnifiedAST({
   dialect,
   title,
+  diagramFont = null,
   boxes,
   boxesMap,
   participantsMap,
@@ -1692,6 +1984,7 @@ function finalizeUnifiedAST({
   return {
     dialect,
     title,
+    diagramFont,
     boxes,
     boxesMap,
     participants: Array.from(participantsMap.values()),
@@ -1822,6 +2115,9 @@ function computeSequenceLayout({
   foldedDividerIds = new Set(),
   collapsedBoxIds,
   stepLimit, // null when Step-Through is off, or 0..N when Step-Through is active
+  wrapLabels = true,
+  expandedNodeIds = new Set(),
+  isMono = false,
 }) {
   const { columns, participantToColumnId } = buildEffectiveColumns(
     ast,
@@ -1854,7 +2150,7 @@ function computeSequenceLayout({
           currentSpan.boxId === col.boxId &&
           currentSpan.isCollapsed === isCollapsed
         ) {
-          currentSpan.endX = cx + 82;
+          currentSpan.endX = cx + 84;
           currentSpan.count += 1;
         } else {
           if (currentSpan) boxSpans.push(currentSpan);
@@ -1862,8 +2158,8 @@ function computeSequenceLayout({
             boxId: col.boxId,
             label: box.label,
             color: box.color,
-            startX: cx - 82,
-            endX: cx + 82,
+            startX: cx - 84,
+            endX: cx + 84,
             count: isCollapsed ? box.participantIds.length : 1,
             isCollapsed,
           };
@@ -1878,12 +2174,32 @@ function computeSequenceLayout({
     if (currentSpan) boxSpans.push(currentSpan);
   }
 
+  const lastVisibleColId =
+    visibleColumns.length > 0 ? visibleColumns[visibleColumns.length - 1].id : null;
+  let needsExtraRightMargin = false;
+  if (lastVisibleColId) {
+    ast.allNodesById.forEach((n) => {
+      if (n.type === 'message' && n.from === n.to) {
+        if ((participantToColumnId.get(n.from) || n.from) === lastVisibleColId) {
+          needsExtraRightMargin = true;
+        }
+      } else if (n.type === 'note' && n.placement !== 'left of') {
+        if (n.participants.some((p) => (participantToColumnId.get(p) || p) === lastVisibleColId)) {
+          needsExtraRightMargin = true;
+        }
+      }
+    });
+  }
+  const effectiveRightMargin = needsExtraRightMargin ? 205 : LAYOUT.RIGHT_MARGIN;
+
   const canvasWidth = Math.max(
     780,
     LAYOUT.LEFT_MARGIN +
       Math.max(0, visibleColumns.length - 1) * LAYOUT.COLUMN_SPACING +
-      LAYOUT.RIGHT_MARGIN
+      effectiveRightMargin
   );
+
+  const shouldWrapNode = (nodeId) => wrapLabels || expandedNodeIds.has(nodeId);
 
   // Build set of AST node IDs skipped due to folded call subtrees
   const skippedByFoldedCall = new Set();
@@ -2143,6 +2459,23 @@ function computeSequenceLayout({
         const xs = visibleTargets.map((colId) => columnXMap.get(colId));
         const minX = Math.min(...xs);
         const maxX = Math.max(...xs);
+        const spanW = maxX - minX;
+        const noteMaxTextW =
+          node.placement === 'over' && spanW > 240 ? Math.min(420, spanW - 24) : 244;
+        const noteResolved = resolveDisplayLines({
+          text: node.lines.join('\n'),
+          maxWidthPx: noteMaxTextW,
+          fontSize: 10.8,
+          isMono,
+          wrap: shouldWrapNode(node.id),
+        });
+        const displayLines = noteResolved.lines;
+        const maxLineW = Math.max(
+          96,
+          ...displayLines.map((ln) => estimateTextWidth(ln, 10.8, isMono))
+        );
+        const noteW = Math.min(noteMaxTextW + 24, Math.max(125, Math.ceil(maxLineW) + 24));
+
         renderItems.push({
           type: 'note',
           id: node.id,
@@ -2152,8 +2485,12 @@ function computeSequenceLayout({
           minX,
           maxX,
           lines: node.lines,
+          displayLines,
+          noteW,
+          isClipped: noteResolved.isClipped,
+          isIndividuallyExpanded: !wrapLabels && expandedNodeIds.has(node.id),
         });
-        cursorY += LAYOUT.ROW_NOTE + Math.max(0, node.lines.length - 1) * 15;
+        cursorY += LAYOUT.ROW_NOTE + Math.max(0, displayLines.length - 1) * 15;
         lastAnchorY = null;
         continue;
       }
@@ -2225,6 +2562,7 @@ function computeSequenceLayout({
           leftX = Math.max(24 + inset, canvasWidth / 2 - 180 + inset);
           rightX = Math.min(canvasWidth - 24 - inset, canvasWidth / 2 + 180 - inset);
         }
+        const fragWidth = Math.max(140, rightX - leftX);
 
         const branchHeaders = [];
         cursorY = fragTopY;
@@ -2234,11 +2572,30 @@ function computeSequenceLayout({
           const isBranchFolded = foldedBranchIds.has(branch.id);
           const headerY = cursorY;
           const stepCount = branch.children.length;
+          const keywordUpper = branch.keyword.toUpperCase();
+          const tagW = keywordUpper.length * 8 + 30;
+          const condText = branch.label || (b === 0 ? '' : 'default');
+          const condMaxW = Math.max(85, fragWidth - tagW - 28);
+          const condResolved = condText
+            ? resolveDisplayLines({
+                text: condText,
+                maxWidthPx: condMaxW,
+                fontSize: 10.8,
+                isMono,
+                wrap: shouldWrapNode(branch.id),
+              })
+            : { lines: [], isClipped: false };
+          const condLines = condText ? condResolved.lines : [];
+          const extraHdrH =
+            !isBranchFolded && condLines.length > 1 ? (condLines.length - 1) * 14 : 0;
 
           branchHeaders.push({
             branchId: branch.id,
-            keyword: branch.keyword.toUpperCase(),
+            keyword: keywordUpper,
             label: branch.label,
+            condText,
+            condLines,
+            isClipped: condResolved.isClipped,
             color: branch.color || null,
             y: headerY,
             isFirst: b === 0,
@@ -2250,7 +2607,7 @@ function computeSequenceLayout({
             cursorY += b === 0 ? 28 : 26;
             lastAnchorY = null;
           } else {
-            cursorY += (b === 0 ? LAYOUT.FRAG_HEADER_H : LAYOUT.FRAG_ELSE_H) + 8;
+            cursorY += (b === 0 ? LAYOUT.FRAG_HEADER_H : LAYOUT.FRAG_ELSE_H) + 8 + extraHdrH;
             lastAnchorY = null;
             layoutNodes(branch.children, nestingDepth + 1);
             flushHiddenCluster();
@@ -2361,7 +2718,20 @@ function computeSequenceLayout({
           const side = hidOrder >= visOrder ? 'right' : 'left';
           const direction = fromHidden ? 'incoming' : 'outgoing';
 
-          const y = cursorY + 24;
+          const dirSymbol = direction === 'outgoing' ? '→' : '←';
+          const flatMsgLabel = flattenUmlLabel(node.label) || 'msg';
+          const numPrefix = getAutoNumberPrefix(node);
+          const stubPrefix = `${dirSymbol} [${flattenUmlLabel(hiddenCol?.label || hiddenColId)}] ${numPrefix}`;
+          const stubResolved = resolveDisplayLines({
+            text: `${stubPrefix}${flatMsgLabel}`,
+            maxWidthPx: 210,
+            fontSize: 10.6,
+            isMono,
+            wrap: shouldWrapNode(node.id),
+          });
+          const stubExtraH = Math.max(0, stubResolved.lines.length - 1) * 14;
+          const y = cursorY + 24 + Math.floor(stubExtraH / 2);
+
           renderItems.push({
             type: 'hidden_stub',
             id: node.id,
@@ -2374,6 +2744,8 @@ function computeSequenceLayout({
             side,
             direction,
             isFoldedCall,
+            displayLines: stubResolved.lines,
+            isClipped: stubResolved.isClipped,
           });
 
           const shouldActivateStub =
@@ -2392,7 +2764,7 @@ function computeSequenceLayout({
             endActivation(fromColId, y, node.pairedCallId);
           }
 
-          cursorY += LAYOUT.ROW_HIDDEN_STUB;
+          cursorY += LAYOUT.ROW_HIDDEN_STUB + stubExtraH;
           lastAnchorY = y;
           continue;
         }
@@ -2402,7 +2774,31 @@ function computeSequenceLayout({
         const toX = columnXMap.get(toColId);
 
         if (isFoldedCall) {
-          const y = cursorY + 24;
+          const leftX = Math.min(fromX, toX);
+          const rightX = Math.max(fromX, toX);
+          const spanW = Math.max(170, rightX - leftX);
+          const hiddenSteps = node.descendantStepCount;
+          const hiddenFrags = node.descendantFragmentCount;
+          const metaParts = [];
+          if (hiddenSteps > 0) metaParts.push(`+${hiddenSteps} steps`);
+          if (hiddenFrags > 0) metaParts.push(`${hiddenFrags} block`);
+          const metaBadge = metaParts.length > 0 ? ` [${metaParts.join(', ')}]` : '';
+          const flatCallLabel = flattenUmlLabel(node.label) || 'call()';
+          const numPrefix = getAutoNumberPrefix(node);
+          const returnSuffix = node.returnLabel
+            ? `  ↩ ${flattenUmlLabel(node.returnLabel)}`
+            : '';
+          const fullLabel = `▸ ${numPrefix}${flatCallLabel}${metaBadge}${returnSuffix}`;
+          const foldedResolved = resolveDisplayLines({
+            text: fullLabel,
+            maxWidthPx: Math.max(145, spanW - 24),
+            fontSize: 11,
+            isMono,
+            wrap: shouldWrapNode(node.id),
+          });
+          const foldedExtraH = Math.max(0, foldedResolved.lines.length - 1) * 14;
+          const y = cursorY + 24 + Math.floor(foldedExtraH / 2);
+
           renderItems.push({
             type: 'folded_call',
             id: node.id,
@@ -2410,15 +2806,30 @@ function computeSequenceLayout({
             y,
             fromX,
             toX,
+            spanW,
+            flatCallLabel,
+            metaBadge,
+            returnSuffix,
+            displayLines: foldedResolved.lines,
+            isClipped: foldedResolved.isClipped,
           });
-          cursorY += LAYOUT.ROW_FOLDED_CALL;
+          cursorY += LAYOUT.ROW_FOLDED_CALL + foldedExtraH;
           lastAnchorY = y;
           continue;
         }
 
         if (fromColId === toColId) {
-          const selfLines = splitUmlLines(node.label || 'self()');
-          const extraH = Math.max(0, selfLines.length - 1) * 14;
+          const numPrefix = getAutoNumberPrefix(node);
+          const labelText = node.label || 'self()';
+          const selfResolved = resolveDisplayLines({
+            text: labelText,
+            prefix: numPrefix,
+            maxWidthPx: 148,
+            fontSize: 11.2,
+            isMono,
+            wrap: shouldWrapNode(node.id),
+          });
+          const extraH = Math.max(0, selfResolved.lines.length - 1) * 14;
           const y = cursorY + 24 + Math.floor(extraH / 2);
           renderItems.push({
             type: 'self_message',
@@ -2427,6 +2838,9 @@ function computeSequenceLayout({
             y,
             x: fromX,
             colId: fromColId,
+            displayLines: selfResolved.lines,
+            isClipped: selfResolved.isClipped,
+            isIndividuallyExpanded: !wrapLabels && expandedNodeIds.has(node.id),
           });
           if (node.kind === 'self' && node.activateTarget) {
             startActivation(toColId, y, node.id, node.activationColor || null);
@@ -2440,9 +2854,22 @@ function computeSequenceLayout({
           continue;
         }
 
-        const msgText = node.label || (node.kind === 'return' ? 'return' : '');
-        const msgLines = splitUmlLines(msgText);
-        const extraH = Math.max(0, msgLines.length - 1) * 14;
+        const isReturnMsg = node.kind === 'return';
+        const canFoldMsg = node.kind === 'call' && node.hasFoldableChildren;
+        const msgText = node.label || (isReturnMsg ? 'return' : '');
+        const foldPrefix = canFoldMsg ? '▾ ' : '';
+        const numPrefix = getAutoNumberPrefix(node);
+        const spanDist = Math.abs(toX - fromX);
+        const availW = Math.max(106, spanDist - 24);
+        const msgResolved = resolveDisplayLines({
+          text: msgText,
+          prefix: `${foldPrefix}${numPrefix}`,
+          maxWidthPx: availW,
+          fontSize: 11.2,
+          isMono,
+          wrap: shouldWrapNode(node.id),
+        });
+        const extraH = Math.max(0, msgResolved.lines.length - 1) * 14;
         const y = cursorY + 28 + extraH;
         renderItems.push({
           type: 'message',
@@ -2453,6 +2880,9 @@ function computeSequenceLayout({
           toX,
           fromColId,
           toColId,
+          displayLines: msgResolved.lines,
+          isClipped: msgResolved.isClipped,
+          isIndividuallyExpanded: !wrapLabels && expandedNodeIds.has(node.id),
         });
 
         const shouldActivateMsg =
@@ -2613,12 +3043,25 @@ const COLOR_THEMES = {
     bgApp: 'bg-zinc-950 text-zinc-100',
     bgHeader: 'bg-zinc-900/95 border-zinc-800',
     bgPanel: 'bg-zinc-900 border-zinc-800',
+    bgToolbar: 'bg-zinc-900/75 border-zinc-800',
+    bgFooter: 'bg-zinc-900/90 border-zinc-800 text-zinc-400',
+    bgSubtle: 'bg-zinc-950 border-zinc-800',
+    bgEditor: 'bg-zinc-950/70 text-zinc-200 caret-indigo-400',
+    bgEditorGutter: 'bg-zinc-900/60 text-zinc-600 border-zinc-800/80',
     bgCanvas: 'bg-zinc-950',
+    stickyHeader: 'bg-zinc-950/92 border-zinc-800/90',
+    cardDefault: 'bg-zinc-900 border-zinc-700/90 hover:border-zinc-500',
+    cardHighlight: 'bg-indigo-950/80 border-indigo-400 ring-2 ring-indigo-500/30',
+    cardGroup: 'bg-cyan-950/45 border-cyan-500/50 hover:border-cyan-400',
+    cardIconHover: 'hover:bg-zinc-800 text-zinc-400 hover:text-amber-300',
+    cardGroupIconHover: 'hover:bg-zinc-800 text-cyan-300 hover:text-cyan-200',
+    dividerLine: 'bg-zinc-800',
     textMuted: 'text-zinc-400',
     textSubtle: 'text-zinc-500',
     border: 'border-zinc-800',
     btnGhost: 'bg-zinc-800/80 hover:bg-zinc-700/80 text-zinc-200 border-zinc-700/80',
     btnAccent: 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-500',
+    optionClass: 'bg-zinc-900 text-zinc-100',
     svgBg: '#09090b',
     lifelineStroke: '#3f3f46',
     arrowSolid: '#e4e4e7',
@@ -2627,6 +3070,10 @@ const COLOR_THEMES = {
     pillBg: '#18181b',
     pillBorder: '#3f3f46',
     pillText: '#f4f4f5',
+    mutedHex: '#a1a1aa',
+    noteBg: '#272012',
+    noteBorder: '#b45309',
+    noteText: '#fde68a',
     activationFill: '#27272a',
     activationStroke: '#a1a1aa',
     fragStroke: '#6366f1',
@@ -2641,12 +3088,25 @@ const COLOR_THEMES = {
     bgApp: 'bg-slate-50 text-slate-900',
     bgHeader: 'bg-white/95 border-slate-200',
     bgPanel: 'bg-white border-slate-200',
+    bgToolbar: 'bg-white border-slate-200',
+    bgFooter: 'bg-white border-slate-200 text-slate-600',
+    bgSubtle: 'bg-slate-100 border-slate-200',
+    bgEditor: 'bg-white text-slate-800 caret-indigo-600',
+    bgEditorGutter: 'bg-slate-50 text-slate-400 border-slate-200',
     bgCanvas: 'bg-[#f8fafc]',
+    stickyHeader: 'bg-slate-50/92 border-slate-200/90',
+    cardDefault: 'bg-white border-slate-300 hover:border-slate-400',
+    cardHighlight: 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/20',
+    cardGroup: 'bg-cyan-50/80 border-cyan-400 hover:border-cyan-500',
+    cardIconHover: 'hover:bg-slate-100 text-slate-500 hover:text-amber-600',
+    cardGroupIconHover: 'hover:bg-slate-100 text-cyan-700 hover:text-cyan-900',
+    dividerLine: 'bg-slate-200',
     textMuted: 'text-slate-600',
     textSubtle: 'text-slate-400',
     border: 'border-slate-200',
     btnGhost: 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300',
     btnAccent: 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-600',
+    optionClass: 'bg-white text-slate-900',
     svgBg: '#f8fafc',
     lifelineStroke: '#cbd5e1',
     arrowSolid: '#1e293b',
@@ -2655,6 +3115,10 @@ const COLOR_THEMES = {
     pillBg: '#ffffff',
     pillBorder: '#cbd5e1',
     pillText: '#0f172a',
+    mutedHex: '#475569',
+    noteBg: '#fef9c3',
+    noteBorder: '#eab308',
+    noteText: '#713f12',
     activationFill: '#e2e8f0',
     activationStroke: '#475569',
     fragStroke: '#6366f1',
@@ -2669,12 +3133,25 @@ const COLOR_THEMES = {
     bgApp: 'bg-slate-950 text-slate-100',
     bgHeader: 'bg-slate-900/95 border-slate-800',
     bgPanel: 'bg-slate-900 border-slate-800',
-    bgCanvas: 'bg-slate-950',
+    bgToolbar: 'bg-slate-900/80 border-slate-800',
+    bgFooter: 'bg-slate-900/90 border-slate-800 text-slate-400',
+    bgSubtle: 'bg-slate-950 border-slate-800',
+    bgEditor: 'bg-slate-950/70 text-slate-200 caret-sky-400',
+    bgEditorGutter: 'bg-slate-900/70 text-slate-500 border-slate-800',
+    bgCanvas: 'bg-[#0b1220]',
+    stickyHeader: 'bg-[#0b1220]/92 border-slate-800/90',
+    cardDefault: 'bg-slate-900 border-slate-700/90 hover:border-slate-500',
+    cardHighlight: 'bg-sky-950/80 border-sky-400 ring-2 ring-sky-500/30',
+    cardGroup: 'bg-cyan-950/45 border-cyan-500/50 hover:border-cyan-400',
+    cardIconHover: 'hover:bg-slate-800 text-slate-400 hover:text-amber-300',
+    cardGroupIconHover: 'hover:bg-slate-800 text-sky-300 hover:text-sky-200',
+    dividerLine: 'bg-slate-800',
     textMuted: 'text-slate-400',
     textSubtle: 'text-slate-500',
     border: 'border-slate-800',
     btnGhost: 'bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 border-slate-700/80',
     btnAccent: 'bg-sky-600 hover:bg-sky-500 text-white border-sky-500',
+    optionClass: 'bg-slate-900 text-slate-100',
     svgBg: '#0b1220',
     lifelineStroke: '#334155',
     arrowSolid: '#e2e8f0',
@@ -2683,6 +3160,10 @@ const COLOR_THEMES = {
     pillBg: '#0f172a',
     pillBorder: '#334155',
     pillText: '#f1f5f9',
+    mutedHex: '#94a3b8',
+    noteBg: '#272012',
+    noteBorder: '#b45309',
+    noteText: '#fde68a',
     activationFill: '#1e293b',
     activationStroke: '#94a3b8',
     fragStroke: '#0284c7',
@@ -2697,12 +3178,25 @@ const COLOR_THEMES = {
     bgApp: 'bg-[#fdf6e3] text-[#073642]',
     bgHeader: 'bg-[#eee8d5]/95 border-[#d5ccb4]',
     bgPanel: 'bg-[#faf4e4] border-[#ddd4bc]',
+    bgToolbar: 'bg-[#f6efd9] border-[#ddd4bc]',
+    bgFooter: 'bg-[#eee8d5] border-[#ddd4bc] text-[#586e75]',
+    bgSubtle: 'bg-[#eee8d5] border-[#d5ccb4]',
+    bgEditor: 'bg-[#fdf6e3] text-[#073642] caret-[#268bd2]',
+    bgEditorGutter: 'bg-[#f3ecd8] text-[#839496] border-[#ddd4bc]',
     bgCanvas: 'bg-[#fdf6e3]',
+    stickyHeader: 'bg-[#fdf6e3]/94 border-[#ddd4bc]',
+    cardDefault: 'bg-[#eee8d5] border-[#cbbfa4] hover:border-[#93a1a1]',
+    cardHighlight: 'bg-[#e3dcc6] border-[#268bd2] ring-2 ring-[#268bd2]/25',
+    cardGroup: 'bg-[#e2ece8] border-[#2aa198] hover:border-[#1f8a82]',
+    cardIconHover: 'hover:bg-[#e2dac2] text-[#586e75] hover:text-[#b58900]',
+    cardGroupIconHover: 'hover:bg-[#e2dac2] text-[#268bd2] hover:text-[#073642]',
+    dividerLine: 'bg-[#d5ccb4]',
     textMuted: 'text-[#586e75]',
-    textSubtle: 'text-[#839496]',
+    textSubtle: 'text-[#657b83]',
     border: 'border-[#ddd4bc]',
     btnGhost: 'bg-[#fdf6e3] hover:bg-[#eee8d5] text-[#073642] border-[#cbbda0]',
     btnAccent: 'bg-[#268bd2] hover:bg-[#1e78b8] text-white border-[#268bd2]',
+    optionClass: 'bg-[#faf4e4] text-[#073642]',
     svgBg: '#fdf6e3',
     lifelineStroke: '#cbbfa4',
     arrowSolid: '#073642',
@@ -2711,6 +3205,10 @@ const COLOR_THEMES = {
     pillBg: '#eee8d5',
     pillBorder: '#cbbfa4',
     pillText: '#073642',
+    mutedHex: '#586e75',
+    noteBg: '#f6ecc5',
+    noteBorder: '#b58900',
+    noteText: '#533f00',
     activationFill: '#e8e1cc',
     activationStroke: '#657b83',
     fragStroke: '#268bd2',
@@ -2725,12 +3223,25 @@ const COLOR_THEMES = {
     bgApp: 'bg-[#040d0b] text-emerald-50',
     bgHeader: 'bg-[#071512]/95 border-emerald-950',
     bgPanel: 'bg-[#071512] border-emerald-950',
+    bgToolbar: 'bg-[#071512]/85 border-emerald-950',
+    bgFooter: 'bg-[#071512]/95 border-emerald-950 text-emerald-200/70',
+    bgSubtle: 'bg-[#040d0b] border-emerald-900/70',
+    bgEditor: 'bg-[#040d0b] text-emerald-50 caret-emerald-400',
+    bgEditorGutter: 'bg-[#06120f] text-emerald-600 border-emerald-950',
     bgCanvas: 'bg-[#040d0b]',
+    stickyHeader: 'bg-[#040d0b]/92 border-emerald-950',
+    cardDefault: 'bg-[#071915] border-emerald-900/80 hover:border-emerald-700',
+    cardHighlight: 'bg-emerald-950/90 border-emerald-400 ring-2 ring-emerald-500/30',
+    cardGroup: 'bg-teal-950/50 border-teal-500/50 hover:border-teal-400',
+    cardIconHover: 'hover:bg-emerald-950 text-emerald-300/70 hover:text-amber-300',
+    cardGroupIconHover: 'hover:bg-emerald-950 text-teal-300 hover:text-teal-200',
+    dividerLine: 'bg-emerald-950',
     textMuted: 'text-emerald-200/70',
-    textSubtle: 'text-emerald-400/50',
+    textSubtle: 'text-emerald-400/60',
     border: 'border-emerald-950',
     btnGhost: 'bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-100 border-emerald-800/70',
     btnAccent: 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500',
+    optionClass: 'bg-[#071512] text-emerald-50',
     svgBg: '#040d0b',
     lifelineStroke: '#1e3a34',
     arrowSolid: '#d1fae5',
@@ -2739,6 +3250,10 @@ const COLOR_THEMES = {
     pillBg: '#071915',
     pillBorder: '#1e3a34',
     pillText: '#ecfdf5',
+    mutedHex: '#6ee7b7',
+    noteBg: '#1c1d10',
+    noteBorder: '#a16207',
+    noteText: '#fde68a',
     activationFill: '#132a24',
     activationStroke: '#94a3b8',
     fragStroke: '#059669',
@@ -2749,10 +3264,14 @@ const COLOR_THEMES = {
 };
 
 export default function App() {
-  // Theme & Layout Drawers
+  // Theme, Typography & Layout Drawers
   const [themeId, setThemeId] = useState('midnight');
   const theme = COLOR_THEMES[themeId] || COLOR_THEMES.midnight;
   const isDark = theme.isDark;
+  const [fontChoice, setFontChoice] = useState('auto');
+  const [labelWrapMode, setLabelWrapMode] = useState('wrap'); // 'wrap' | 'compact'
+  const [expandedNodeIds, setExpandedNodeIds] = useState(() => new Set());
+  const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState(0);
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
@@ -2794,6 +3313,7 @@ export default function App() {
 
   const svgRef = useRef(null);
   const scrollContainerRef = useRef(null);
+  const stickyHeaderRef = useRef(null);
   const fileInputRef = useRef(null);
 
   const triggerToast = useCallback((msg) => {
@@ -2815,6 +3335,16 @@ export default function App() {
       ? parseMermaid(sourceCode)
       : parsePlantUML(sourceCode);
   }, [sourceCode, activeDialect]);
+
+  // Resolve active canvas font family (diagram syntax directive if in Auto mode, else selected preset or readable sans)
+  const selectedFontPreset = DIAGRAM_FONTS[fontChoice] || DIAGRAM_FONTS.auto;
+  const usingDiagramFont = fontChoice === 'auto' && Boolean(ast.diagramFont);
+  const activeFontFamily = usingDiagramFont
+    ? ast.diagramFont
+    : selectedFontPreset.stack || DIAGRAM_FONTS.sans.stack;
+  const isCanvasMono = usingDiagramFont
+    ? isMonospaceFontName(ast.diagramFont)
+    : selectedFontPreset.isMono;
 
   // Prune stale collapsed box IDs if source edits remove a `box` group
   useEffect(() => {
@@ -2859,6 +3389,9 @@ export default function App() {
         foldedDividerIds,
         collapsedBoxIds,
         stepLimit: isStepMode ? currentStep : null,
+        wrapLabels: labelWrapMode === 'wrap',
+        expandedNodeIds,
+        isMono: isCanvasMono,
       }),
     [
       ast,
@@ -2870,8 +3403,25 @@ export default function App() {
       collapsedBoxIds,
       isStepMode,
       currentStep,
+      labelWrapMode,
+      expandedNodeIds,
+      isCanvasMono,
     ]
   );
+
+  // Measure sticky header height dynamically so multi-line actor cards never clip below
+  useEffect(() => {
+    const el = stickyHeaderRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const h = Math.ceil(entry.borderBoxSize?.[0]?.blockSize || entry.contentRect.height);
+        setMeasuredHeaderHeight(h);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [layout.visibleColumns.length]);
 
   // Collect unique explicit UML arrow colors for SVG <marker> definitions
   const customArrowColors = useMemo(() => {
@@ -2931,6 +3481,7 @@ export default function App() {
     setFoldedCallIds(new Set());
     setFoldedBranchIds(new Set());
     setFoldedDividerIds(new Set());
+    setExpandedNodeIds(new Set());
     setCustomLifelineOrder([]);
     setIsStepMode(false);
     setCurrentStep(1);
@@ -3053,6 +3604,16 @@ export default function App() {
       const next = new Set(prev);
       if (next.has(dividerId)) next.delete(dividerId);
       else next.add(dividerId);
+      return next;
+    });
+  }, []);
+
+  // Toggle Per-Item Text Expansion (in Compact Mode)
+  const toggleExpandNode = useCallback((nodeId) => {
+    setExpandedNodeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
       return next;
     });
   }, []);
@@ -3325,6 +3886,7 @@ export default function App() {
       setFoldedCallIds(new Set());
       setFoldedBranchIds(new Set());
       setFoldedDividerIds(new Set());
+      setExpandedNodeIds(new Set());
       setCustomLifelineOrder([]);
       setIsStepMode(false);
       setCurrentStep(1);
@@ -3431,12 +3993,36 @@ export default function App() {
     foldedCallIds.size +
     foldedBranchIds.size +
     foldedDividerIds.size +
+    expandedNodeIds.size +
     collapsedBoxIds.size +
     (isOrderModified ? 1 : 0);
 
   const hasBoxSwimlanes = ast.boxes.length > 0;
   const hasVisibleBoxBanners = layout.boxSpans.length > 0;
-  const headerTopHeight = hasVisibleBoxBanners ? 114 : 88;
+
+  const actorCardWidth = 168;
+  const actorLabelMaxW = actorCardWidth - 20;
+  const actorCardMeta = useMemo(() => {
+    let maxLines = 1;
+    const byId = new Map();
+    layout.visibleColumns.forEach((col) => {
+      const resolved = resolveDisplayLines({
+        text: col.label,
+        maxWidthPx: actorLabelMaxW,
+        fontSize: 12,
+        isMono: isCanvasMono,
+        wrap: true,
+      });
+      if (resolved.lines.length > maxLines) maxLines = resolved.lines.length;
+      byId.set(col.id, resolved.lines);
+    });
+    const cardHeight = Math.max(66, 34 + maxLines * 15.5 + 8);
+    return { byId, cardHeight };
+  }, [layout.visibleColumns, actorLabelMaxW, isCanvasMono]);
+
+  const computedHeaderTopHeight =
+    18 + (ast.title ? 20 : 0) + (hasVisibleBoxBanners ? 28 : 0) + actorCardMeta.cardHeight;
+  const headerTopHeight = Math.max(computedHeaderTopHeight, measuredHeaderHeight);
 
   return (
     <div
@@ -3480,7 +4066,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className={`h-5 w-px mx-0.5 hidden md:block ${isDark ? 'bg-zinc-800' : 'bg-slate-200'}`} />
+          <div className={`h-5 w-px mx-0.5 hidden md:block ${theme.dividerLine}`} />
 
           {/* Sample Selector Dropdown */}
           <select
@@ -3492,19 +4078,12 @@ export default function App() {
             className={`text-xs font-medium rounded-lg px-2.5 py-1.5 border outline-none transition cursor-pointer max-w-[230px] sm:max-w-none ${theme.btnGhost}`}
           >
             {Object.entries(PRESET_DIAGRAMS).map(([key, item]) => (
-              <option
-                key={key}
-                value={key}
-                className={isDark ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-slate-900'}
-              >
+              <option key={key} value={key} className={theme.optionClass}>
                 {item.name}
               </option>
             ))}
             {selectedPreset === 'custom' && (
-              <option
-                value="custom"
-                className={isDark ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-slate-900'}
-              >
+              <option value="custom" className={theme.optionClass}>
                 Imported Diagram
               </option>
             )}
@@ -3512,9 +4091,7 @@ export default function App() {
 
           {/* Segmented Dialect Switcher (Auto | PlantUML | Mermaid) */}
           <div
-            className={`hidden sm:flex items-center p-0.5 rounded-lg border text-[11px] font-medium ${
-              isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-slate-100 border-slate-200'
-            }`}
+            className={`hidden sm:flex items-center p-0.5 rounded-lg border text-[11px] font-medium ${theme.bgSubtle}`}
           >
             {[
               { id: 'auto', label: 'Auto' },
@@ -3527,11 +4104,7 @@ export default function App() {
                   key={tab.id}
                   onClick={() => setDialectMode(tab.id)}
                   className={`px-2 py-1 rounded-md transition cursor-pointer ${
-                    active
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : isDark
-                      ? 'text-zinc-400 hover:text-zinc-200'
-                      : 'text-slate-600 hover:text-slate-900'
+                    active ? theme.btnAccent : `${theme.textMuted} hover:opacity-100`
                   }`}
                 >
                   {tab.label}
@@ -3612,11 +4185,7 @@ export default function App() {
               className="text-xs font-medium bg-transparent outline-none cursor-pointer"
             >
               {Object.values(COLOR_THEMES).map((t) => (
-                <option
-                  key={t.id}
-                  value={t.id}
-                  className={isDark ? 'bg-zinc-900 text-zinc-100' : 'bg-white text-slate-900'}
-                >
+                <option key={t.id} value={t.id} className={theme.optionClass}>
                   {t.label}
                 </option>
               ))}
@@ -3717,11 +4286,7 @@ export default function App() {
             <div className="relative flex-1 flex min-h-0 overflow-hidden font-mono text-xs">
               <div
                 aria-hidden="true"
-                className={`py-3 px-2 text-right select-none overflow-hidden border-r ${
-                  isDark
-                    ? 'bg-zinc-900/60 text-zinc-600 border-zinc-800/80'
-                    : 'bg-slate-50 text-slate-400 border-slate-200'
-                }`}
+                className={`py-3 px-2 text-right select-none overflow-hidden border-r ${theme.bgEditorGutter}`}
               >
                 {codeLines.map((_, idx) => {
                   const lineNo = idx + 1;
@@ -3730,7 +4295,7 @@ export default function App() {
                     <div
                       key={idx}
                       className={`leading-5 px-1 rounded ${
-                        isSelectedLine ? 'bg-indigo-500/30 text-indigo-300 font-bold' : ''
+                        isSelectedLine ? 'bg-indigo-500/30 text-indigo-400 font-bold' : ''
                       }`}
                     >
                       {lineNo}
@@ -3743,26 +4308,20 @@ export default function App() {
                 onChange={(e) => setSourceCode(e.target.value)}
                 spellCheck={false}
                 aria-label="Sequence Diagram Source Editor"
-                className={`flex-1 p-3 leading-5 resize-none outline-none overflow-auto select-text whitespace-pre ${
-                  isDark
-                    ? 'bg-zinc-950/70 text-zinc-200 caret-indigo-400'
-                    : 'bg-white text-slate-800 caret-indigo-600'
-                }`}
+                className={`flex-1 p-3 leading-5 resize-none outline-none overflow-auto select-text whitespace-pre ${theme.bgEditor}`}
               />
             </div>
 
             {/* Parse Diagnostics Footer */}
             <div
-              className={`px-3 py-2 border-t text-[11px] flex flex-col gap-1 ${
-                isDark ? 'bg-zinc-900 border-zinc-800' : 'bg-slate-50 border-slate-200'
-              }`}
+              className={`px-3 py-2 border-t text-[11px] flex flex-col gap-1 ${theme.bgFooter}`}
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   {ast.warnings.length === 0 ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   ) : (
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   )}
                   <span className="font-medium">
                     {ast.stats.participantCount} lifelines · {ast.stats.messageCount} steps
@@ -3770,11 +4329,11 @@ export default function App() {
                   </span>
                 </div>
                 {ast.warnings.length > 0 && (
-                  <span className="text-amber-400 font-mono">{ast.warnings.length} warn</span>
+                  <span className="text-amber-500 font-mono">{ast.warnings.length} warn</span>
                 )}
               </div>
               {ast.warnings.length > 0 && (
-                <div className="text-[10px] font-mono text-amber-400/90 truncate" title={ast.warnings[0].message}>
+                <div className="text-[10px] font-mono text-amber-500/90 truncate" title={ast.warnings[0].message}>
                   L{ast.warnings[0].lineNum}: {ast.warnings[0].message}
                 </div>
               )}
@@ -3788,9 +4347,7 @@ export default function App() {
         <main className={`flex-1 flex flex-col min-w-0 overflow-hidden ${theme.bgCanvas}`}>
           {/* Primary Exploration Toolbar */}
           <div
-            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b z-20 ${
-              isDark ? 'bg-zinc-900/75 border-zinc-800' : 'bg-white border-slate-200'
-            }`}
+            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b z-20 ${theme.bgToolbar}`}
           >
             <div className="flex flex-wrap items-center gap-2">
               {!isEditorOpen && (
@@ -3808,19 +4365,15 @@ export default function App() {
               {/* Group Collapse / Expand Toggle (when `box` groups exist) */}
               {hasBoxSwimlanes && (
                 <div
-                  className={`flex items-center p-0.5 rounded-lg border text-[11px] font-medium ${
-                    isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-slate-100 border-slate-200'
-                  }`}
+                  className={`flex items-center p-0.5 rounded-lg border text-[11px] font-medium ${theme.bgSubtle}`}
                 >
                   <button
                     onClick={expandAllBoxes}
                     title="Expand all group boxes to show individual lifelines"
                     className={`flex items-center gap-1 px-2 py-1 rounded-md transition cursor-pointer ${
                       collapsedBoxIds.size === 0
-                        ? 'bg-indigo-600 text-white shadow-xs'
-                        : isDark
-                        ? 'text-zinc-400 hover:text-zinc-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? theme.btnAccent
+                        : `${theme.textMuted} hover:opacity-100`
                     }`}
                   >
                     <Columns3 className="w-3 h-3" />
@@ -3832,9 +4385,7 @@ export default function App() {
                     className={`flex items-center gap-1 px-2 py-1 rounded-md transition cursor-pointer ${
                       collapsedBoxIds.size === ast.boxes.length
                         ? 'bg-cyan-600 text-white shadow-xs'
-                        : isDark
-                        ? 'text-zinc-400 hover:text-zinc-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                        : `${theme.textMuted} hover:opacity-100`
                     }`}
                   >
                     <Boxes className="w-3 h-3" />
@@ -3891,6 +4442,24 @@ export default function App() {
                 <span>Step-Through</span>
               </button>
 
+              {/* Wrap vs Compact Label Toggle */}
+              <button
+                onClick={() =>
+                  setLabelWrapMode((m) => (m === 'wrap' ? 'compact' : 'wrap'))
+                }
+                title={
+                  labelWrapMode === 'wrap'
+                    ? 'Wrapping long labels onto multiple lines (click to switch to compact 1-line mode)'
+                    : 'Compact 1-line labels (click + on truncated items or toggle Wrap Text)'
+                }
+                className={`flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border transition cursor-pointer ${
+                  labelWrapMode === 'wrap' ? theme.btnAccent : theme.btnGhost
+                }`}
+              >
+                <WrapText className="w-3 h-3" />
+                <span>Wrap Text</span>
+              </button>
+
               {activeFiltersCount > 0 && (
                 <button
                   onClick={() => {
@@ -3899,9 +4468,10 @@ export default function App() {
                     setFoldedCallIds(new Set());
                     setFoldedBranchIds(new Set());
                     setFoldedDividerIds(new Set());
+                    setExpandedNodeIds(new Set());
                     setCustomLifelineOrder([]);
                   }}
-                  className="flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+                  className="flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 transition cursor-pointer"
                 >
                   <Sparkles className="w-3 h-3" />
                   Reset ({activeFiltersCount})
@@ -3909,8 +4479,29 @@ export default function App() {
               )}
             </div>
 
-            {/* Zoom Controls */}
-            <div className="flex items-center gap-1">
+            {/* Font Picker & Zoom Controls */}
+            <div className="flex items-center gap-1.5">
+              <div
+                className={`flex items-center gap-1 rounded-md border px-2 py-1 ${theme.btnGhost}`}
+                title="Select diagram font (Auto honors diagram directives, defaulting to clean sans-serif)"
+              >
+                <Type className="w-3 h-3 opacity-75 shrink-0" />
+                <select
+                  aria-label="Diagram Font"
+                  value={fontChoice}
+                  onChange={(e) => setFontChoice(e.target.value)}
+                  className="text-[11px] font-medium bg-transparent outline-none cursor-pointer max-w-[140px]"
+                >
+                  {Object.values(DIAGRAM_FONTS).map((f) => (
+                    <option key={f.id} value={f.id} className={theme.optionClass}>
+                      {f.id === 'auto' && ast.diagramFont
+                        ? `Auto (${ast.diagramFont})`
+                        : f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <button
                 onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
                 title="Zoom Out"
@@ -4085,12 +4676,9 @@ export default function App() {
                   {/* STICKY HEADER: GROUP BOX BANNERS + DRAGGABLE COLUMNS     */}
                   {/* ======================================================== */}
                   <div
-                    className={`sticky top-0 z-20 pt-2.5 pb-2 border-b backdrop-blur-md transition-colors ${
-                      isDark
-                        ? 'bg-zinc-950/90 border-zinc-800/90'
-                        : 'bg-slate-50/90 border-slate-200/90'
-                    }`}
-                    style={{ width: layout.canvasWidth, height: headerTopHeight }}
+                    ref={stickyHeaderRef}
+                    className={`sticky top-0 z-20 pt-2.5 pb-2 border-b backdrop-blur-md transition-colors ${theme.stickyHeader}`}
+                    style={{ width: layout.canvasWidth, minHeight: computedHeaderTopHeight }}
                   >
                     {ast.title && (
                       <div
@@ -4155,10 +4743,13 @@ export default function App() {
                     )}
 
                     {/* Draggable Participant / Collapsed Group Column Cards */}
-                    <div className="relative w-full h-14">
+                    <div
+                      className="relative w-full"
+                      style={{ height: actorCardMeta.cardHeight }}
+                    >
                       {layout.visibleColumns.map((col, visIdx) => {
                         const centerX = layout.columnXMap.get(col.id);
-                        const cardWidth = 160;
+                        const cardWidth = actorCardWidth;
                         const isDragging = draggedColId === col.id;
                         const isHighlighted = activeColIds?.has(col.id);
                         const hasExplicitColor = Boolean(col.color) && !isHighlighted && !isDragging;
@@ -4166,17 +4757,22 @@ export default function App() {
                           ? {
                               left: centerX - cardWidth / 2,
                               width: cardWidth,
+                              minHeight: actorCardMeta.cardHeight,
                               borderColor: col.color,
                               backgroundColor: blendWithBg(
                                 col.color,
-                                isDark ? '#18181b' : '#ffffff',
-                                isDark ? 0.16 : 0.1
+                                theme.pillBg,
+                                isDark ? 0.16 : 0.12
                               ),
                             }
                           : {
                               left: centerX - cardWidth / 2,
                               width: cardWidth,
+                              minHeight: actorCardMeta.cardHeight,
                             };
+
+                        const rawActorLines = splitUmlLines(col.label);
+                        const actorLines = rawActorLines.length > 0 ? rawActorLines : [col.id];
 
                         return (
                           <React.Fragment key={col.id}>
@@ -4194,107 +4790,87 @@ export default function App() {
                               onDrop={handleHeaderDrop}
                               onDragEnd={handleHeaderDragEnd}
                               style={customCardStyle}
-                              className={`group absolute top-0 h-13 rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-1 shadow-sm transition-all cursor-grab active:cursor-grabbing ${
+                              className={`group absolute top-0 rounded-xl border px-2 py-1.5 flex flex-col justify-between shadow-sm transition-all cursor-grab active:cursor-grabbing ${
                                 isDragging
                                   ? 'opacity-45 scale-95 border-cyan-400'
                                   : isHighlighted
-                                  ? isDark
-                                    ? 'bg-indigo-950/80 border-indigo-400 ring-2 ring-indigo-500/30'
-                                    : 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/20'
+                                  ? theme.cardHighlight
                                   : hasExplicitColor
                                   ? ''
                                   : col.kind === 'group'
-                                  ? isDark
-                                    ? 'bg-cyan-950/45 border-cyan-500/50 hover:border-cyan-400'
-                                    : 'bg-cyan-50/80 border-cyan-400 hover:border-cyan-500'
-                                  : isDark
-                                  ? 'bg-zinc-900 border-zinc-700/90 hover:border-zinc-500'
-                                  : 'bg-white border-slate-300 hover:border-slate-400'
+                                  ? theme.cardGroup
+                                  : theme.cardDefault
                               }`}
                             >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <GripVertical
-                                  className={`w-3.5 h-3.5 shrink-0 opacity-40 group-hover:opacity-90 transition ${theme.textMuted}`}
-                                />
-                                <div
-                                  style={
-                                    col.color
-                                      ? {
-                                          borderColor: col.color,
-                                          backgroundColor: applyAlphaToColor(
-                                            col.color,
-                                            isDark ? 0.2 : 0.14
-                                          ),
-                                          color: col.color,
-                                        }
-                                      : undefined
-                                  }
-                                  className={`p-1 rounded-lg border shrink-0 ${
-                                    col.color ? '' : getStereotypeBadgeColors(col.kind, isDark)
-                                  }`}
-                                >
-                                  <StereotypeIcon kind={col.kind} className="w-3.5 h-3.5" />
-                                </div>
-                                <div className="min-w-0">
-                                  {(() => {
-                                    const labelLines = splitUmlLines(col.label);
-                                    const isMulti = labelLines.length > 1;
-                                    return (
-                                      <div
-                                        className={`${
-                                          isMulti ? 'text-[10.5px] leading-[1.15]' : 'text-xs leading-tight'
-                                        } font-semibold`}
-                                        title={flattenUmlLabel(col.label)}
-                                      >
-                                        {labelLines.slice(0, 2).map((lineText, lIdx) => (
-                                          <div key={lIdx} className="truncate">
-                                            {lineText}
-                                          </div>
-                                        ))}
-                                      </div>
-                                    );
-                                  })()}
+                              {/* Top utility row: Drag grip + Stereotype badge + Group/Hide actions */}
+                              <div className="flex items-center justify-between gap-1 min-w-0">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <GripVertical
+                                    className={`w-3 h-3 shrink-0 opacity-40 group-hover:opacity-90 transition ${theme.textMuted}`}
+                                  />
                                   <div
-                                    className={`text-[9px] font-mono uppercase tracking-wider truncate ${theme.textSubtle}`}
+                                    style={
+                                      col.color
+                                        ? {
+                                            borderColor: col.color,
+                                            backgroundColor: applyAlphaToColor(
+                                              col.color,
+                                              isDark ? 0.2 : 0.14
+                                            ),
+                                            color: col.color,
+                                          }
+                                        : undefined
+                                    }
+                                    className={`p-0.5 rounded-md border shrink-0 ${
+                                      col.color ? '' : getStereotypeBadgeColors(col.kind, isDark)
+                                    }`}
+                                  >
+                                    <StereotypeIcon kind={col.kind} className="w-3 h-3" />
+                                  </div>
+                                  <span
+                                    className={`text-[8.5px] font-mono uppercase tracking-wider truncate ${theme.textSubtle}`}
                                   >
                                     {col.stereotype || col.kind}
-                                  </div>
+                                  </span>
                                 </div>
-                              </div>
 
-                              <div className="flex items-center shrink-0">
-                                {col.kind === 'group' && col.boxId && (
+                                <div className="flex items-center shrink-0">
+                                  {col.kind === 'group' && col.boxId && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleCollapseBox(col.boxId);
+                                      }}
+                                      title={`Expand "${col.label}" group`}
+                                      className={`p-0.5 rounded-md opacity-70 group-hover:opacity-100 transition cursor-pointer shrink-0 ${theme.cardGroupIconHover}`}
+                                    >
+                                      <Maximize2 className="w-3 h-3" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      toggleCollapseBox(col.boxId);
+                                      toggleHideLifeline(col.id);
                                     }}
-                                    title={`Expand "${col.label}" group`}
-                                    className={`p-1 rounded-md opacity-70 group-hover:opacity-100 transition cursor-pointer shrink-0 ${
-                                      isDark
-                                        ? 'hover:bg-zinc-800 text-cyan-300 hover:text-cyan-200'
-                                        : 'hover:bg-slate-100 text-cyan-700 hover:text-cyan-900'
-                                    }`}
+                                    title={`Hide ${col.label}`}
+                                    className={`p-0.5 rounded-md opacity-55 group-hover:opacity-100 transition cursor-pointer shrink-0 ${theme.cardIconHover}`}
                                   >
-                                    <Maximize2 className="w-3.5 h-3.5" />
+                                    <EyeOff className="w-3 h-3" />
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleHideLifeline(col.id);
-                                  }}
-                                  title={`Hide ${col.label}`}
-                                  className={`p-1 rounded-md opacity-55 group-hover:opacity-100 transition cursor-pointer shrink-0 ${
-                                    isDark
-                                      ? 'hover:bg-zinc-800 text-zinc-400 hover:text-amber-300'
-                                      : 'hover:bg-slate-100 text-slate-500 hover:text-amber-600'
-                                  }`}
-                                >
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                </button>
+                                </div>
+                              </div>
+
+                              {/* Full-width multi-line participant label (grows vertically, never truncated) */}
+                              <div
+                                style={{ fontFamily: activeFontFamily }}
+                                className="mt-1 flex-1 flex flex-col justify-center min-w-0 text-center text-[12px] font-semibold leading-[1.25] break-words whitespace-normal"
+                                title={flattenUmlLabel(col.label)}
+                              >
+                                {actorLines.map((lineText, lIdx) => (
+                                  <div key={lIdx}>{lineText}</div>
+                                ))}
                               </div>
                             </div>
 
@@ -4320,6 +4896,7 @@ export default function App() {
                     width={layout.canvasWidth}
                     height={layout.totalHeight}
                     viewBox={`0 0 ${layout.canvasWidth} ${layout.totalHeight}`}
+                    fontFamily={activeFontFamily}
                     xmlns="http://www.w3.org/2000/svg"
                     className="block"
                   >
@@ -4548,22 +5125,20 @@ export default function App() {
                             {frag.branchHeaders.map((bh) => {
                               const tagText = bh.keyword;
                               const tagW = tagText.length * 8 + 30;
-                              const condText = bh.label || (bh.isFirst ? '' : 'default');
-                              const maxCondChars = Math.max(12, Math.floor((width - tagW - 22) / 6.2));
-                              const displayCond =
-                                condText.length > maxCondChars
-                                  ? `${condText.slice(0, maxCondChars - 1)}…`
-                                  : condText;
+                              const condText = bh.condText || '';
+                              const condLines = bh.condLines || [];
                               const branchColor = bh.color || frag.color;
                               const tagFill = branchColor
                                 ? blendWithBg(branchColor, theme.svgBg, isDark ? 0.35 : 0.22)
                                 : theme.fragTagFill;
                               const tagStroke = branchColor || theme.fragStroke;
                               const tagTextFill = branchColor ? theme.pillText : theme.fragTagText;
-                              const hitW = Math.min(
-                                width,
-                                tagW + 18 + (displayCond ? displayCond.length * 6.4 : 0)
-                              );
+                              const maxCondLineW =
+                                condLines.length > 0
+                                  ? Math.max(...condLines.map((ln) => estimateTextWidth(ln, 10.8, isCanvasMono)))
+                                  : 0;
+                              const hitW = Math.min(width, tagW + 22 + maxCondLineW);
+                              const hitH = 22 + Math.max(0, condLines.length - 1) * 14;
 
                               return (
                                 <g key={bh.branchId}>
@@ -4593,7 +5168,7 @@ export default function App() {
                                       x={frag.leftX}
                                       y={bh.y}
                                       width={hitW}
-                                      height="22"
+                                      height={hitH}
                                       fill="transparent"
                                       pointerEvents="all"
                                     />
@@ -4611,7 +5186,7 @@ export default function App() {
                                       y={bh.y + 15}
                                       fill={tagTextFill}
                                       fontSize="11"
-                                      fontFamily="monospace"
+                                      fontFamily={activeFontFamily}
                                       fontWeight="700"
                                     >
                                       {bh.isFolded ? '▸' : '▾'}
@@ -4621,23 +5196,33 @@ export default function App() {
                                       y={bh.y + 15}
                                       fill={tagTextFill}
                                       fontSize="10"
-                                      fontFamily="monospace"
+                                      fontFamily={activeFontFamily}
                                       fontWeight="700"
                                     >
                                       {tagText}
                                     </text>
 
-                                    {displayCond && (
+                                    {condLines.length > 0 && (
                                       <text
                                         x={frag.leftX + tagW + 14}
                                         y={bh.y + 15}
                                         fill={tagTextFill}
                                         fillOpacity={bh.isFolded ? 0.52 : 1}
-                                        fontSize="10.5"
-                                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                                        fontSize="10.8"
+                                        fontFamily={activeFontFamily}
                                         fontWeight={bh.isFolded ? '500' : '600'}
                                       >
-                                        {displayCond}
+                                        {(bh.isFolded ? condLines.slice(0, 1) : condLines).map(
+                                          (ln, cIdx) => (
+                                            <tspan
+                                              key={cIdx}
+                                              x={frag.leftX + tagW + 14}
+                                              dy={cIdx === 0 ? 0 : 14}
+                                            >
+                                              {ln}
+                                            </tspan>
+                                          )
+                                        )}
                                       </text>
                                     )}
                                   </g>
@@ -4664,7 +5249,8 @@ export default function App() {
                       // 5a. Divider (== Section ==) — clickable to collapse/expand its region
                       if (item.type === 'divider') {
                         const displayLabel = `${item.isCollapsed ? '▸' : '▾'} ${item.label}`;
-                        const badgeW = Math.min(380, Math.max(136, displayLabel.length * 7.5 + 36));
+                        const estW = estimateTextWidth(displayLabel, 11, isCanvasMono);
+                        const badgeW = Math.min(420, Math.max(136, estW + 38));
                         const lineOpacity = item.isCollapsed ? 0.65 : 1;
                         return (
                           <g
@@ -4706,7 +5292,7 @@ export default function App() {
                               width={badgeW}
                               height="24"
                               rx="12"
-                              fill={isDark ? '#18181b' : '#ffffff'}
+                              fill={theme.pillBg}
                               stroke={theme.pillBorder}
                               strokeWidth="1.2"
                               strokeDasharray={item.isCollapsed ? '4 3' : undefined}
@@ -4720,7 +5306,7 @@ export default function App() {
                               fillOpacity={item.isCollapsed ? 0.65 : 1}
                               fontSize="11"
                               fontWeight={item.isCollapsed ? '500' : '600'}
-                              fontFamily="Inter, system-ui, sans-serif"
+                              fontFamily={activeFontFamily}
                             >
                               {displayLabel}
                             </text>
@@ -4730,9 +5316,9 @@ export default function App() {
 
                       // 5b. Note
                       if (item.type === 'note') {
-                        const maxLineLen = Math.max(12, ...item.lines.map((l) => l.length));
-                        const noteW = Math.min(265, Math.max(125, maxLineLen * 6.4 + 24));
-                        const noteH = 22 + item.lines.length * 15;
+                        const displayLines = item.displayLines || item.lines;
+                        const noteW = item.noteW || 240;
+                        const noteH = 22 + displayLines.length * 15;
                         let noteX = item.minX - noteW / 2;
                         if (item.placement === 'right of') noteX = item.maxX + 16;
                         else if (item.placement === 'left of') noteX = item.minX - noteW - 16;
@@ -4740,18 +5326,28 @@ export default function App() {
                         noteX = Math.max(16, Math.min(layout.canvasWidth - noteW - 16, noteX));
                         const noteFill = item.color
                           ? blendWithBg(item.color, theme.svgBg, isDark ? 0.25 : 0.2)
-                          : isDark
-                          ? '#272012'
-                          : '#fef9c3';
-                        const noteStroke = item.color || (isDark ? '#b45309' : '#eab308');
-                        const noteTextFill = item.color
-                          ? theme.pillText
-                          : isDark
-                          ? '#fde68a'
-                          : '#713f12';
+                          : theme.noteBg;
+                        const noteStroke = item.color || theme.noteBorder;
+                        const noteTextFill = item.color ? theme.pillText : theme.noteText;
+                        const canExpandNote = item.isClipped || item.isIndividuallyExpanded;
 
                         return (
-                          <g key={item.id}>
+                          <g
+                            key={item.id}
+                            onClick={canExpandNote ? () => toggleExpandNode(item.id) : undefined}
+                            onMouseEnter={
+                              canExpandNote
+                                ? () =>
+                                    setHoveredItem({
+                                      tooltip: `${item.lines.join(' ')} (Click note to ${
+                                        item.isIndividuallyExpanded ? 'collapse' : 'expand'
+                                      })`,
+                                    })
+                                : undefined
+                            }
+                            onMouseLeave={canExpandNote ? () => setHoveredItem(null) : undefined}
+                            className={canExpandNote ? 'cursor-pointer' : ''}
+                          >
                             <rect
                               x={noteX}
                               y={item.y}
@@ -4762,18 +5358,30 @@ export default function App() {
                               stroke={noteStroke}
                               strokeWidth="1.2"
                             />
-                            {item.lines.map((lineText, lIdx) => (
+                            {displayLines.map((lineText, lIdx) => (
                               <text
                                 key={lIdx}
                                 x={noteX + 10}
                                 y={item.y + 16 + lIdx * 15}
                                 fill={noteTextFill}
-                                fontSize="10.5"
-                                fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                                fontSize="10.8"
+                                fontFamily={activeFontFamily}
                               >
-                                {lineText.length > 40 ? `${lineText.slice(0, 39)}…` : lineText}
+                                {lineText}
                               </text>
                             ))}
+                            {canExpandNote && (
+                              <text
+                                x={noteX + noteW - 8}
+                                y={item.y + 12}
+                                textAnchor="end"
+                                fontSize="9.5"
+                                fontWeight="700"
+                                fill={noteStroke}
+                              >
+                                {item.isIndividuallyExpanded ? '−' : '+'}
+                              </text>
+                            )}
                           </g>
                         );
                       }
@@ -4784,8 +5392,11 @@ export default function App() {
                           item.count === 1
                             ? `⚙ ${item.messages[0].label || 'internal call'}`
                             : `⚙ ${item.count} internal interactions`;
-                        const clipped = label.length > 32 ? `${label.slice(0, 31)}…` : label;
-                        const pillW = Math.min(220, Math.max(120, clipped.length * 6.4 + 24));
+                        const clippedRes = clipLineToWidth(label, 200, 10.5, isCanvasMono);
+                        const pillW = Math.min(
+                          224,
+                          Math.max(120, estimateTextWidth(clippedRes.text, 10.5, isCanvasMono) + 24)
+                        );
                         const badgeFill = item.groupColor
                           ? blendWithBg(item.groupColor, theme.svgBg, isDark ? 0.24 : 0.14)
                           : isDark
@@ -4827,10 +5438,10 @@ export default function App() {
                               textAnchor="middle"
                               fill={badgeText}
                               fontSize="10.5"
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                              fontFamily={activeFontFamily}
                               fontWeight="600"
                             >
-                              {clipped}
+                              {clippedRes.text}
                             </text>
                           </g>
                         );
@@ -4841,7 +5452,10 @@ export default function App() {
                         const badgeText = `⬡ ${item.count} hidden ${
                           item.count === 1 ? 'interaction' : 'interactions'
                         } (${item.pairSummary})`;
-                        const badgeW = Math.min(layout.canvasWidth - 64, badgeText.length * 6.4 + 34);
+                        const badgeW = Math.min(
+                          layout.canvasWidth - 64,
+                          estimateTextWidth(badgeText, 11, isCanvasMono) + 34
+                        );
 
                         return (
                           <g
@@ -4861,8 +5475,8 @@ export default function App() {
                               width={badgeW}
                               height="26"
                               rx="13"
-                              fill={isDark ? '#18181b' : '#f8fafc'}
-                              stroke={isDark ? '#52525b' : '#cbd5e1'}
+                              fill={theme.pillBg}
+                              stroke={theme.pillBorder}
                               strokeDasharray="4 3"
                               strokeWidth="1"
                             />
@@ -4870,9 +5484,9 @@ export default function App() {
                               x={layout.canvasWidth / 2}
                               y={item.y + 4}
                               textAnchor="middle"
-                              fill={isDark ? '#a1a1aa' : '#64748b'}
+                              fill={theme.mutedHex}
                               fontSize="11"
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                              fontFamily={activeFontFamily}
                               fontWeight="600"
                             >
                               {badgeText}
@@ -4883,12 +5497,14 @@ export default function App() {
 
                       // 5e. Hidden Lifeline Directional Stub Pill
                       if (item.type === 'hidden_stub') {
-                        const dirSymbol = item.direction === 'outgoing' ? '→' : '←';
-                        const flatMsgLabel = flattenUmlLabel(item.node.label) || 'msg';
-                        const numPrefix = getAutoNumberPrefix(item.node);
-                        const rawText = `${dirSymbol} [${flattenUmlLabel(item.hiddenLabel)}] ${numPrefix}${flatMsgLabel}`;
-                        const displayText = rawText.length > 34 ? `${rawText.slice(0, 33)}…` : rawText;
-                        const pillW = Math.min(230, Math.max(110, displayText.length * 6.3 + 22));
+                        const displayLines = item.displayLines || ['msg'];
+                        const maxLineW = Math.max(
+                          72,
+                          ...displayLines.map((ln) => estimateTextWidth(ln, 10.6, isCanvasMono))
+                        );
+                        const pillW = Math.min(234, Math.max(110, Math.ceil(maxLineW) + 22));
+                        const lineH = 14;
+                        const pillH = 24 + Math.max(0, displayLines.length - 1) * lineH;
                         const stubLineLen = 14;
 
                         const isRight = item.side === 'right';
@@ -4900,6 +5516,8 @@ export default function App() {
                         );
                         const lineX2 = isRight ? lineX1 + stubLineLen : lineX1 - stubLineLen;
                         const pillX = isRight ? lineX2 : lineX2 - pillW;
+                        const firstBaselineY =
+                          item.y + 4 - Math.floor(((displayLines.length - 1) * lineH) / 2);
 
                         return (
                           <g
@@ -4919,31 +5537,39 @@ export default function App() {
                               y1={item.y}
                               x2={lineX2}
                               y2={item.y}
-                              stroke={item.node.arrowColor || (isDark ? '#71717a' : '#94a3b8')}
+                              stroke={item.node.arrowColor || theme.lifelineStroke}
                               strokeWidth="1.3"
                               strokeDasharray={item.node.isDashed ? '3 2' : undefined}
                             />
                             <rect
                               x={pillX}
-                              y={item.y - 12}
+                              y={item.y - pillH / 2}
                               width={pillW}
-                              height="24"
+                              height={pillH}
                               rx="12"
-                              fill={isDark ? '#18181b' : '#f1f5f9'}
-                              stroke={isDark ? '#3f3f46' : '#cbd5e1'}
+                              fill={theme.pillBg}
+                              stroke={theme.pillBorder}
                               strokeDasharray="3 2"
                               strokeWidth="1"
                             />
                             <text
                               x={pillX + pillW / 2}
-                              y={item.y + 4}
+                              y={firstBaselineY}
                               textAnchor="middle"
-                              fill={isDark ? '#a1a1aa' : '#475569'}
-                              fontSize="10.5"
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                              fill={theme.mutedHex}
+                              fontSize="10.6"
+                              fontFamily={activeFontFamily}
                               fontWeight="500"
                             >
-                              {displayText}
+                              {displayLines.map((ln, idx) => (
+                                <tspan
+                                  key={idx}
+                                  x={pillX + pillW / 2}
+                                  dy={idx === 0 ? 0 : lineH}
+                                >
+                                  {ln}
+                                </tspan>
+                              ))}
                             </text>
                           </g>
                         );
@@ -4953,25 +5579,13 @@ export default function App() {
                       if (item.type === 'folded_call') {
                         const leftX = Math.min(item.fromX, item.toX);
                         const rightX = Math.max(item.fromX, item.toX);
-                        const spanW = Math.max(165, rightX - leftX);
+                        const spanW = item.spanW || Math.max(170, rightX - leftX);
                         const barX = (leftX + rightX) / 2 - spanW / 2;
-
-                        const hiddenSteps = item.node.descendantStepCount;
-                        const hiddenFrags = item.node.descendantFragmentCount;
-                        const metaParts = [];
-                        if (hiddenSteps > 0) metaParts.push(`+${hiddenSteps} steps`);
-                        if (hiddenFrags > 0) metaParts.push(`${hiddenFrags} block`);
-                        const metaBadge = metaParts.length > 0 ? ` [${metaParts.join(', ')}]` : '';
-                        const flatCallLabel = flattenUmlLabel(item.node.label) || 'call()';
-                        const numPrefix = getAutoNumberPrefix(item.node);
-                        const returnSuffix = item.node.returnLabel
-                          ? `  ↩ ${flattenUmlLabel(item.node.returnLabel)}`
-                          : '';
-
-                        const fullLabel = `▸ ${numPrefix}${flatCallLabel}${metaBadge}${returnSuffix}`;
-                        const maxChars = Math.max(18, Math.floor((spanW - 18) / 6.3));
-                        const clipped =
-                          fullLabel.length > maxChars ? `${fullLabel.slice(0, maxChars - 1)}…` : fullLabel;
+                        const displayLines = item.displayLines || [`▸ ${item.flatCallLabel}`];
+                        const lineH = 14;
+                        const barH = 28 + Math.max(0, displayLines.length - 1) * lineH;
+                        const firstBaselineY =
+                          item.y + 4 - Math.floor(((displayLines.length - 1) * lineH) / 2);
 
                         return (
                           <g
@@ -4979,7 +5593,7 @@ export default function App() {
                             onClick={() => toggleFoldCall(item.id)}
                             onMouseEnter={() =>
                               setHoveredItem({
-                                tooltip: `Collapsed Call Subtree: ${flatCallLabel}${metaBadge}${returnSuffix} (Click to expand)`,
+                                tooltip: `Collapsed Call Subtree: ${item.flatCallLabel}${item.metaBadge}${item.returnSuffix} (Click to expand)`,
                               })
                             }
                             onMouseLeave={() => setHoveredItem(null)}
@@ -4987,24 +5601,32 @@ export default function App() {
                           >
                             <rect
                               x={barX}
-                              y={item.y - 14}
+                              y={item.y - barH / 2}
                               width={spanW}
-                              height="28"
+                              height={barH}
                               rx="8"
-                              fill={isDark ? '#1e1b4b' : '#e0e7ff'}
-                              stroke="#6366f1"
+                              fill={theme.fragTagFill}
+                              stroke={theme.fragStroke}
                               strokeWidth="1.6"
                             />
                             <text
                               x={barX + spanW / 2}
-                              y={item.y + 4}
+                              y={firstBaselineY}
                               textAnchor="middle"
-                              fill={isDark ? '#c7d2fe' : '#312e81'}
+                              fill={theme.fragTagText}
                               fontSize="11"
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                              fontFamily={activeFontFamily}
                               fontWeight="700"
                             >
-                              {clipped}
+                              {displayLines.map((ln, idx) => (
+                                <tspan
+                                  key={idx}
+                                  x={barX + spanW / 2}
+                                  dy={idx === 0 ? 0 : lineH}
+                                >
+                                  {ln}
+                                </tspan>
+                              ))}
                             </text>
                           </g>
                         );
@@ -5017,17 +5639,16 @@ export default function App() {
                         const loopW = 42;
                         const loopH = 22;
                         const edgeX = getColumnEdgeX(colId, x, y, 'right');
-                        const numPrefix = getAutoNumberPrefix(node);
                         const labelText = node.label || 'self()';
-                        const selfLines = splitUmlLines(labelText);
-                        const displaySelfLines = (selfLines.length > 0 ? selfLines : ['self()']).map(
-                          (ln, idx) => {
-                            const prefixed = idx === 0 ? `${numPrefix}${ln}` : ln;
-                            return prefixed.length > 28 ? `${prefixed.slice(0, 27)}…` : prefixed;
-                          }
-                        );
+                        const displaySelfLines = item.displayLines || [labelText];
                         const selfLineH = 14;
                         const textStartY = y + 6 - Math.floor(((displaySelfLines.length - 1) * selfLineH) / 2);
+                        const maxSelfLineW = Math.max(
+                          40,
+                          ...displaySelfLines.map((ln) => estimateTextWidth(ln, 11.2, isCanvasMono))
+                        );
+                        const selfPillH = 16 + Math.max(0, displaySelfLines.length - 1) * selfLineH;
+                        const canExpandSelf = item.isClipped || item.isIndividuallyExpanded;
                         const customMarkers = node.arrowColor
                           ? customArrowColors.get(node.arrowColor)
                           : null;
@@ -5062,13 +5683,27 @@ export default function App() {
                               strokeDasharray={node.isDashed ? '5 4' : undefined}
                               markerEnd={selfMarker}
                             />
+                            <rect
+                              x={edgeX + loopW + 5}
+                              y={textStartY - 12}
+                              width={Math.ceil(maxSelfLineW) + 8}
+                              height={selfPillH}
+                              rx="4"
+                              fill={
+                                isSelected
+                                  ? isDark
+                                    ? 'rgba(56, 189, 248, 0.16)'
+                                    : 'rgba(14, 165, 233, 0.12)'
+                                  : theme.svgBg
+                              }
+                            />
                             <text
                               x={edgeX + loopW + 8}
                               y={textStartY}
                               fill={isSelected ? '#38bdf8' : theme.pillText}
-                              fontSize="11"
+                              fontSize="11.2"
                               fontWeight={isSelected ? '700' : '500'}
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                              fontFamily={activeFontFamily}
                             >
                               {displaySelfLines.map((ln, idx) => (
                                 <tspan key={idx} x={edgeX + loopW + 8} dy={idx === 0 ? 0 : selfLineH}>
@@ -5076,6 +5711,41 @@ export default function App() {
                                 </tspan>
                               ))}
                             </text>
+                            {canExpandSelf && (
+                              <g
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleExpandNode(node.id);
+                                }}
+                                className="cursor-pointer"
+                              >
+                                <title>
+                                  {item.isIndividuallyExpanded
+                                    ? 'Collapse self-message label'
+                                    : 'Expand full self-message label'}
+                                </title>
+                                <rect
+                                  x={edgeX + loopW + Math.ceil(maxSelfLineW) + 15}
+                                  y={textStartY - 10}
+                                  width="15"
+                                  height="14"
+                                  rx="4"
+                                  fill={theme.pillBg}
+                                  stroke={theme.pillBorder}
+                                  strokeWidth="1"
+                                />
+                                <text
+                                  x={edgeX + loopW + Math.ceil(maxSelfLineW) + 22.5}
+                                  y={textStartY}
+                                  textAnchor="middle"
+                                  fontSize="10"
+                                  fontWeight="700"
+                                  fill={theme.pillText}
+                                >
+                                  {item.isIndividuallyExpanded ? '−' : '+'}
+                                </text>
+                              </g>
+                            )}
                           </g>
                         );
                       }
@@ -5121,27 +5791,22 @@ export default function App() {
 
                         const midX = (x1 + x2) / 2;
                         const spanDist = Math.abs(x2 - x1);
-                        const numPrefix = getAutoNumberPrefix(node);
-                        const foldPrefix = canFold ? '▾ ' : '';
-                        const baseText = node.label || (isReturn ? 'return' : '');
-                        const parsedLines = splitUmlLines(baseText);
-                        const rawLines = (parsedLines.length > 0 ? parsedLines : ['']).map((ln, idx) =>
-                          idx === 0 ? `${foldPrefix}${numPrefix}${ln}` : ln
-                        );
-                        const maxChars = Math.max(15, Math.floor((spanDist - 12) / 6.3));
-                        const displayLines = rawLines.map((ln) =>
-                          ln.length > maxChars ? `${ln.slice(0, maxChars - 1)}…` : ln
-                        );
+                        const displayLines = item.displayLines || [''];
                         const hasVisibleLabel = displayLines.some((ln) => ln.length > 0);
-                        const maxLineLen = Math.max(1, ...displayLines.map((ln) => ln.length));
+                        const maxLineW = Math.max(
+                          28,
+                          ...displayLines.map((ln) => estimateTextWidth(ln, 11.2, isCanvasMono))
+                        );
 
                         const pillW = Math.min(
                           Math.max(40, spanDist - 8),
-                          Math.max(40, maxLineLen * 6.4 + 12)
+                          Math.max(40, Math.ceil(maxLineW) + 14)
                         );
                         const lineH = 14;
                         const pillH = 19 + (displayLines.length - 1) * lineH;
                         const pillY = y - 22 - (displayLines.length - 1) * lineH;
+                        const canExpandMsg =
+                          hasVisibleLabel && (item.isClipped || item.isIndividuallyExpanded);
 
                         return (
                           <g
@@ -5236,8 +5901,8 @@ export default function App() {
                                       ? theme.arrowReturn
                                       : theme.pillText
                                   }
-                                  fontSize="10.8"
-                                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                                  fontSize="11.2"
+                                  fontFamily={activeFontFamily}
                                   fontWeight={isSelected || canFold ? '600' : '500'}
                                 >
                                   {displayLines.map((ln, idx) => (
@@ -5246,6 +5911,42 @@ export default function App() {
                                     </tspan>
                                   ))}
                                 </text>
+
+                                {canExpandMsg && (
+                                  <g
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleExpandNode(node.id);
+                                    }}
+                                    className="cursor-pointer"
+                                  >
+                                    <title>
+                                      {item.isIndividuallyExpanded
+                                        ? 'Collapse label back to compact line'
+                                        : 'Expand full message label on canvas'}
+                                    </title>
+                                    <rect
+                                      x={midX + pillW / 2 + 2}
+                                      y={pillY + 2}
+                                      width="15"
+                                      height="14"
+                                      rx="4"
+                                      fill={theme.pillBg}
+                                      stroke={theme.pillBorder}
+                                      strokeWidth="1"
+                                    />
+                                    <text
+                                      x={midX + pillW / 2 + 9.5}
+                                      y={pillY + 12.5}
+                                      textAnchor="middle"
+                                      fontSize="10"
+                                      fontWeight="700"
+                                      fill={theme.pillText}
+                                    >
+                                      {item.isIndividuallyExpanded ? '−' : '+'}
+                                    </text>
+                                  </g>
+                                )}
                               </g>
                             )}
 
@@ -5258,8 +5959,8 @@ export default function App() {
                                   width="68"
                                   height="14"
                                   rx="7"
-                                  fill={isDark ? '#18181b' : '#ffffff'}
-                                  stroke={isDark ? '#3f3f46' : '#cbd5e1'}
+                                  fill={theme.pillBg}
+                                  stroke={theme.pillBorder}
                                   strokeWidth="0.9"
                                 />
                                 <text
@@ -5267,7 +5968,7 @@ export default function App() {
                                   y="3"
                                   textAnchor="middle"
                                   fontSize="8.8"
-                                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                                  fontFamily={activeFontFamily}
                                   fontWeight="700"
                                   fill={
                                     openQCount > 0
@@ -5302,11 +6003,7 @@ export default function App() {
 
           {/* Bottom Interactive Legend & Hint Footer */}
           <footer
-            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 border-t text-[11px] shrink-0 ${
-              isDark
-                ? 'bg-zinc-900/90 border-zinc-800 text-zinc-400'
-                : 'bg-white border-slate-200 text-slate-600'
-            }`}
+            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 border-t text-[11px] shrink-0 ${theme.bgFooter}`}
           >
             <div className="flex flex-wrap items-center gap-3">
               <span>
@@ -5407,16 +6104,24 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`font-mono text-[11px] p-2 rounded-lg border break-words whitespace-pre-line ${
-                      isDark
-                        ? 'bg-zinc-900 border-zinc-800 text-zinc-200'
-                        : 'bg-white border-slate-200 text-slate-800'
-                    }`}
+                    className={`font-mono text-[11px] p-2 rounded-lg border break-words whitespace-pre-line ${theme.bgSubtle}`}
                   >
                     {selectedMessage.label
                       ? splitUmlLines(selectedMessage.label).join('\n')
                       : '(return)'}
                   </div>
+
+                  {labelWrapMode === 'compact' && (
+                    <button
+                      onClick={() => toggleExpandNode(selectedMessage.id)}
+                      className={`w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer ${theme.btnGhost}`}
+                    >
+                      <WrapText className="w-3.5 h-3.5 text-sky-400" />
+                      {expandedNodeIds.has(selectedMessage.id)
+                        ? 'Collapse Label on Canvas'
+                        : 'Expand Full Label on Canvas'}
+                    </button>
+                  )}
 
                   {selectedMessage.kind === 'call' && selectedMessage.hasFoldableChildren && (
                     <button
