@@ -136,6 +136,12 @@ async function main() {
           await collapseBtn.click();
           await page.waitForTimeout(200);
         }
+      } else {
+        const showBtn = page.locator('main button[title="Show Source Editor"]');
+        if (await showBtn.isVisible()) {
+          await showBtn.click();
+          await page.waitForTimeout(200);
+        }
       }
     };
 

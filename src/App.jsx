@@ -3263,19 +3263,73 @@ const COLOR_THEMES = {
   },
 };
 
+const PREFS_STORAGE_KEY = 'umlens:prefs:v1';
+
+function loadUserPreferences() {
+  const defaults = {
+    themeId: 'midnight',
+    fontChoice: 'auto',
+    labelWrapMode: 'wrap',
+    isEditorOpen: true,
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    return {
+      themeId:
+        typeof parsed.themeId === 'string' && COLOR_THEMES[parsed.themeId]
+          ? parsed.themeId
+          : defaults.themeId,
+      fontChoice:
+        typeof parsed.fontChoice === 'string' && DIAGRAM_FONTS[parsed.fontChoice]
+          ? parsed.fontChoice
+          : defaults.fontChoice,
+      labelWrapMode:
+        parsed.labelWrapMode === 'wrap' || parsed.labelWrapMode === 'compact'
+          ? parsed.labelWrapMode
+          : defaults.labelWrapMode,
+      isEditorOpen:
+        typeof parsed.isEditorOpen === 'boolean'
+          ? parsed.isEditorOpen
+          : defaults.isEditorOpen,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 export default function App() {
-  // Theme, Typography & Layout Drawers
-  const [themeId, setThemeId] = useState('midnight');
+  // Theme, Typography & Layout Drawers (persisted across reloads)
+  const [themeId, setThemeId] = useState(() => loadUserPreferences().themeId);
   const theme = COLOR_THEMES[themeId] || COLOR_THEMES.midnight;
   const isDark = theme.isDark;
-  const [fontChoice, setFontChoice] = useState('auto');
-  const [labelWrapMode, setLabelWrapMode] = useState('wrap'); // 'wrap' | 'compact'
+  const [fontChoice, setFontChoice] = useState(() => loadUserPreferences().fontChoice);
+  const [labelWrapMode, setLabelWrapMode] = useState(() => loadUserPreferences().labelWrapMode); // 'wrap' | 'compact'
   const [expandedNodeIds, setExpandedNodeIds] = useState(() => new Set());
   const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState(0);
-  const [isEditorOpen, setIsEditorOpen] = useState(true);
+  const [isEditorOpen, setIsEditorOpen] = useState(() => loadUserPreferences().isEditorOpen);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({
+          themeId,
+          fontChoice,
+          labelWrapMode,
+          isEditorOpen,
+        })
+      );
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [themeId, fontChoice, labelWrapMode, isEditorOpen]);
 
   // Source Code & Dialect Mode ('auto' | 'plantuml' | 'mermaid')
   const [selectedPreset, setSelectedPreset] = useState('plantuml_checkout');
